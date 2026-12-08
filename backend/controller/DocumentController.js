@@ -1,8 +1,12 @@
 import { Document } from "../models/DocumentModel.js";
 import { WorkSpace } from "../models/WorkSpacemodel.js";
-
+import { Sprint } from "../models/Sprintmodel.js";
+import { Ticket } from "../models/TicketModel.js";
+import { getDocumentAccess } from "../services/documentAccess.service.js";
+import { requirePayloadObject, sendControllerError, ServiceError } from "../services/serviceError.js";
 export const createDocument = async (req, res) => {
     try {
+        requirePayloadObject(req.body);
         const { workspaceId } = req.params;
         const { title, content } = req.body;
 
@@ -15,11 +19,12 @@ export const createDocument = async (req, res) => {
             return res.status(404).json({ message: "Workspace not found" });
         }
 
-        const isMember = workspace.members.some(
+        const member = workspace.members.find(
             (m) => m.userId.toString() === req.user.id.toString()
         );
-        if (!isMember) {
-            return res.status(403).json({ message: "Forbidden: You are not a member of this workspace" });
+        if (!member) throw new ServiceError(403, "You are not a member of this workspace");
+        if (!["Admin", "Editor"].includes(member.role)) {
+            throw new ServiceError(403, "Your workspace role cannot create documents");
         }
 
         const newDocument = new Document({
@@ -33,7 +38,7 @@ export const createDocument = async (req, res) => {
         return res.status(201).json({ message: "Document created successfully", document: newDocument });
 
     } catch (error) {
-        return res.status(500).json({ message: "Error creating document", error: error.message });
+        return sendControllerError(res, error, "Error creating document");
     }
 };
 export const getWorkspaceDocuments = async (req, res) => {
@@ -56,52 +61,36 @@ export const getWorkspaceDocuments = async (req, res) => {
         return res.status(200).json({ documents });
 
     } catch (error) {
-        return res.status(500).json({ message: "Error fetching documents", error: error.message });
+        return sendControllerError(res, error, "Error fetching documents");
     }
 };
 export const updateDocument = async (req, res) => {
     try {
+        requirePayloadObject(req.body);
         const { documentId } = req.params;
         const { title, content } = req.body;
+        const { document } = await getDocumentAccess(documentId, req.user.id, { write: true });
 
-        const document = await Document.findById(documentId);
-        if (!document) {
-            return res.status(404).json({ message: "Document not found" });
-        }
-
-        const workspace = await WorkSpace.findById(document.workspaceId);
-        const isMember = workspace.members.some((m) => m.userId.toString() === req.user.id.toString());
-        if (!isMember) {
-            return res.status(403).json({ message: "Forbidden: You don't have access to this workspace" });
-        }
-
-        if (title) document.title = title;
+        if (title !== undefined) document.title = title;
         if (content !== undefined) document.content = content;
 
         await document.save();
         return res.status(200).json({ message: "Document updated successfully", document });
     } catch (error) {
-        return res.status(500).json({ message: "Error updating document", error: error.message });
+        return sendControllerError(res, error, "Error updating document");
     }
 };
 export const deleteDocument = async (req, res) => {
     try {
         const { documentId } = req.params;
+        const { document } = await getDocumentAccess(documentId, req.user.id, { write: true });
 
-        const document = await Document.findById(documentId);
-        if (!document) {
-            return res.status(404).json({ message: "Document not found" });
-        }
-
-        const workspace = await WorkSpace.findById(document.workspaceId);
-        const isMember = workspace.members.some((m) => m.userId.toString() === req.user.id.toString());
-        if (!isMember) {
-            return res.status(403).json({ message: "Forbidden" });
-        }
-
-        await Document.findByIdAndDelete(documentId);
+        // Remove document-scoped work before deleting the parent document.
+        await Ticket.deleteMany({ documentId: document._id });
+        await Sprint.deleteMany({ documentId: document._id });
+        await document.deleteOne();
         return res.status(200).json({ message: "Document deleted successfully" });
     } catch (error) {
-        return res.status(500).json({ message: "Error deleting document", error: error.message });
+        return sendControllerError(res, error, "Error deleting document");
     }
 };

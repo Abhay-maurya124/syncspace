@@ -45,6 +45,20 @@ export const addMember = async (req, res) => {
             return res.status(404).json({ message: "Workspace not found" });
         }
 
+        const requesterId = req.user.id.toString();
+        const requester = workspace.members.find(
+            (member) => member.userId.toString() === requesterId
+        );
+        const isOwner = workspace.workspaceownerId.toString() === requesterId;
+        if (!requester || (!isOwner && requester.role !== "Admin")) {
+            return res.status(403).json({ message: "Only workspace admins can add members" });
+        }
+
+        const memberRole = role || "Editor";
+        if (!["Admin", "Editor", "Viewer"].includes(memberRole)) {
+            return res.status(400).json({ message: "Member role is invalid" });
+        }
+
         const isAlreadyMember = workspace.members.some(
             (m) => m.userId.toString() === targetUser._id.toString()
         );
@@ -53,7 +67,7 @@ export const addMember = async (req, res) => {
         }
         workspace.members.push({
             userId: targetUser._id,
-            role: role || 'Editor'
+            role: memberRole
         });
 
         await workspace.save();
@@ -67,6 +81,55 @@ export const addMember = async (req, res) => {
         return res.status(500).json({ message: "Error adding member", error: error.message });
     }
 };
+
+export const removeMember = async (req, res) => {
+    try {
+        const { workspaceId, memberId } = req.params;
+        if (!/^[a-f\d]{24}$/i.test(memberId)) {
+            return res.status(400).json({ message: "Member ID is invalid" });
+        }
+
+        const workspace = await WorkSpace.findById(workspaceId);
+        if (!workspace) {
+            return res.status(404).json({ message: "Workspace not found" });
+        }
+
+        const requesterId = req.user.id.toString();
+        const requester = workspace.members.find(
+            (member) => member.userId.toString() === requesterId
+        );
+        const isOwner = workspace.workspaceownerId.toString() === requesterId;
+        if (!requester || (!isOwner && requester.role !== "Admin")) {
+            return res.status(403).json({ message: "Only workspace admins can remove members" });
+        }
+
+        if (memberId === workspace.workspaceownerId.toString()) {
+            return res.status(400).json({ message: "The workspace owner cannot be removed" });
+        }
+        if (memberId === requesterId) {
+            return res.status(400).json({ message: "You cannot remove yourself from the workspace" });
+        }
+
+        const memberIndex = workspace.members.findIndex(
+            (member) => member.userId.toString() === memberId
+        );
+        if (memberIndex === -1) {
+            return res.status(404).json({ message: "Member not found in this workspace" });
+        }
+
+        workspace.members.splice(memberIndex, 1);
+        await workspace.save();
+        await workspace.populate("members.userId", "name email");
+
+        return res.status(200).json({
+            message: "Member removed successfully",
+            members: workspace.members
+        });
+    } catch (error) {
+        return res.status(500).json({ message: "Error removing member", error: error.message });
+    }
+};
+
 export const getAllWorkspaces = async (req, res) => {
     try {
         const workspaces = await WorkSpace.find({
